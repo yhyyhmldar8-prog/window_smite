@@ -1,4 +1,0 @@
-# What is needed to BUILD Windowsmith.exe (the exe itself then needs nothing). Use a 64-bit python.org Python 3.10 - 3.13 (it includes Tcl/Tk).
-pyinstaller>=6.9
-customtkinter>=5.2.2
-pillow>=10.0
