@@ -1,0 +1,43 @@
+# Builds Windowsmith.exe on a real Windows machine (PyInstaller cannot cross-compile), tests it, and keeps it as a downloadable artifact.
+# Start it from the "Actions" tab (Run workflow), or push a tag like v1.1.
+name: Build Windowsmith.exe
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+      - run: python -m pip install -r requirements-build.txt
+      - name: Build one-file Windowsmith.exe
+        shell: pwsh
+        run: |
+          $env:WS_ONEDIR = ""
+          python -m PyInstaller windowsmith.spec --noconfirm --clean --workpath build/onefile --distpath dist
+      - name: Build one-folder fallback
+        shell: pwsh
+        run: |
+          $env:WS_ONEDIR = "1"
+          python -m PyInstaller windowsmith.spec --noconfirm --clean --workpath build/onedir --distpath dist
+      - name: Self-test (everything inside the exe?)
+        run: dist\Windowsmith.exe --selftest
+      - name: Smoke test the one-file exe (start, page, API, run programs, AI mock, shutdown, orphans)
+        run: python scripts/smoke_test.py dist/Windowsmith.exe
+      - name: Smoke test the one-folder build
+        run: python scripts/smoke_test.py dist/Windowsmith/Windowsmith.exe
+      - name: Zip the folder build
+        shell: pwsh
+        run: Compress-Archive -Path dist/Windowsmith -DestinationPath dist/Windowsmith-folder.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windowsmith-windows
+          path: |
+            dist/Windowsmith.exe
+            dist/Windowsmith-folder.zip

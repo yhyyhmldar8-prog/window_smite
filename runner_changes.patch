@@ -1,0 +1,252 @@
+--- windowsmith_local.py@1.0
++++ windowsmith_local.py@1.1
+@@ -43,7 +43,56 @@
+ import urllib.request
+ import zlib
+ 
+-VERSION = "1.0"
++VERSION = "1.1"
++
++# --------------------------------------------------------------------------------------------------------------------
++# running from source or as a PyInstaller program ("frozen")
++# --------------------------------------------------------------------------------------------------------------------
++FROZEN = bool(getattr(sys, "frozen", False))
++PY_FLAG = "--ws-python"   # Windowsmith.exe PY_FLAG ARGS... behaves like "python ARGS...": it runs the generated applications (see windowsmith_app.py)
++STANDALONE_HINT = ("This standalone Windowsmith only contains the Python standard library, CustomTkinter and Pillow. "
++                   "For other packages run Windowsmith with your own Python: python windowsmith_local.py, or start Windowsmith.exe --python PATH_TO_PYTHON.")
++
++
++def bundle_dir():
++    """Where the READ-ONLY resources of the program are: PyInstaller's extraction folder (sys._MEIPASS) or the folder of this file."""
++    return os.path.abspath(getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__)))
++
++
++def app_dir():
++    """The folder that holds the program itself (the .exe), never a temporary one."""
++    return os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.abspath(__file__))
++
++
++def data_home():
++    """The WRITABLE per-user folder for work files and logs. WINDOWSMITH_HOME overrides it. It is never inside the bundle."""
++    return os.path.abspath(os.environ.get("WINDOWSMITH_HOME") or os.path.join(os.path.expanduser("~"), ".windowsmith"))
++
++
++def inside(path, root):
++    path, root = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
++    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
++
++
++def external_env(env):
++    """A copy of env for an interpreter that is NOT this program (the user's own Python): without what the PyInstaller bootloader added."""
++    env = dict(env)
++    for k in list(env):
++        if k.startswith("_PYI") or k in ("_MEIPASS2", "PYINSTALLER_RESET_ENVIRONMENT"):
++            env.pop(k, None)
++    if FROZEN:
++        root = bundle_dir()
++        for k in ("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH", "PYTHONHOME", "PYTHONPATH"):
++            if env.get(k) and inside(env[k], root):
++                env.pop(k, None)
++        for k in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
++            if k + "_ORIG" in env:
++                env[k] = env.pop(k + "_ORIG")
++                if not env[k]:
++                    env.pop(k)
++            elif env.get(k) and inside(env[k].split(os.pathsep)[0], root):
++                env.pop(k, None)
++    return env
+ EMBEDDED_PAGE = "<page elided>"
+ 
+ MAX_FILES = 500
+@@ -158,6 +207,7 @@
+     if hint: d["hint"] = hint
+     d.update(more); issues.append(d)
+ 
++STANDALONE_HINT = "This standalone Windowsmith only contains the Python standard library, CustomTkinter and Pillow. For other packages run Windowsmith with your own Python: python windowsmith_local.py, or start Windowsmith.exe --python PATH_TO_PYTHON."
+ PIP = {"PIL": "pillow", "cv2": "opencv-python", "yaml": "pyyaml", "bs4": "beautifulsoup4", "sklearn": "scikit-learn", "serial": "pyserial", "dateutil": "python-dateutil"}
+ def tk_hint():
+     if sys.platform.startswith("linux"): return "Install Tk for this Python, for example: sudo apt install python3-tk"
+@@ -267,7 +317,7 @@
+         if spec is None and not guard:
+             reported.add(key)
+             if top in ("tkinter",): add("error", "dependency", "missing-module", "Tk (the tkinter module) is not available in this Python.", file=rel, line=line, hint=tk_hint(), module="tkinter")
+-            else: add("error", "dependency", "missing-module", 'The package "%s" is not installed for this Python (%s).' % (top, sys.executable), file=rel, line=line, hint="%s -m pip install %s" % (sys.executable, PIP.get(top, top)), module=top)
++            else: add("error", "dependency", "missing-module", 'The package "%s" is not installed for this Python (%s).' % (top, sys.executable), file=rel, line=line, hint=(STANDALONE_HINT if os.environ.get("WS_FROZEN") else "%s -m pip install %s" % (sys.executable, PIP.get(top, top))), module=top)
+         elif top == "tkinter":
+             try: ok = importlib.util.find_spec("_tkinter") is not None
+             except Exception: ok = False
+@@ -311,7 +361,7 @@
+ 
+ ENV_PROBE = r'''
+ import json, os, sys
+-r = {"python": sys.version.split()[0], "executable": sys.executable, "platform": sys.platform}
++r = {"python": sys.version.split()[0], "executable": sys.executable, "platform": sys.platform, "standalone": bool(os.environ.get("WS_FROZEN"))}
+ try:
+     import tkinter
+     r["tk"] = str(tkinter.TkVersion)
+@@ -351,7 +401,7 @@
+         with _lock:
+             with open(CHAN, "a", encoding="utf-8") as f: f.write(json.dumps(kw, default=str) + "\n")
+     except Exception: pass
+-def is_boot(fn): return os.path.basename(fn or "") in ("ws_boot.py", "runpy.py") or (fn or "").startswith("<frozen runpy")
++def is_boot(fn): return os.path.basename(fn or "") in ("ws_boot.py", "runpy.py", "runpy.pyc", "windowsmith_app.py") or (fn or "").startswith("<frozen runpy")
+ def trim(tb):
+     while tb is not None and is_boot(tb.tb_frame.f_code.co_filename): tb = tb.tb_next
+     return tb
+@@ -511,7 +561,8 @@
+         elif top and os.path.exists(os.path.join(project, top + ".py")) or (top and os.path.isdir(os.path.join(project, top))):
+             cat, hint = "reference", "A project file or folder with that name exists but cannot be imported; check __init__.py files and the import."
+         elif top:
+-            hint = "%s -m pip install %s" % (sys.executable, {"PIL": "pillow"}.get(top, top))
++            hint = ("This standalone Windowsmith only contains the Python standard library, CustomTkinter and Pillow. For other packages run Windowsmith with your own Python: python windowsmith_local.py, or start Windowsmith.exe --python PATH_TO_PYTHON." if os.environ.get("WS_FROZEN")
++                    else "%s -m pip install %s" % (sys.executable, {"PIL": "pillow"}.get(top, top)))
+         elif n:
+             hint = "The module %s exists but has no %s. If it is a library, its version may be too old or too new." % (n.group(2), n.group(1))
+     elif exc == "TclError":
+@@ -605,9 +656,16 @@
+ 
+ class Runner:
+     def __init__(self, workdir=None, python=None, env=None):
+-        self.workdir = os.path.abspath(workdir or os.path.join(os.path.expanduser("~"), ".windowsmith", "run"))
++        self.workdir = os.path.abspath(workdir or os.path.join(data_home(), "run"))
++        if FROZEN and inside(self.workdir, bundle_dir()):
++            raise ValueError("The work folder %s is inside the program's temporary extraction folder and would be deleted when the program ends. Choose another folder." % self.workdir)
+         os.makedirs(self.workdir, exist_ok=True)
+         self.python = python or sys.executable
++        # the command that starts the interpreter for the generated applications. The standalone program starts ITSELF in "python mode"
++        # (it carries the standard library, CustomTkinter and Pillow); a Python the person chose (--python) is used as it is.
++        self.own_python = bool(FROZEN and not python)
++        self.pycmd = [sys.executable, PY_FLAG] if self.own_python else [self.python]
++        self._build_py, self._build_py_at = None, 0.0
+         self.extra_env = dict(env or {})
+         self.lock = threading.RLock()
+         self.cond = threading.Condition(self.lock)
+@@ -677,7 +735,11 @@
+ 
+     # ---- environment ----
+     def child_env(self, extra=None):
+-        env = dict(os.environ)
++        env = external_env(os.environ) if (FROZEN and not self.own_python) else dict(os.environ)
++        if self.own_python:
++            env["WS_FROZEN"] = "1"                 # the child programs then give "standalone" hints instead of "pip install" hints
++        else:
++            env.pop("WS_FROZEN", None)
+         env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+         env.update(self.extra_env)
+         env.update(extra or {})
+@@ -687,7 +749,7 @@
+         neutral = os.path.join(self.workdir, "neutral")
+         os.makedirs(neutral, exist_ok=True)
+         try:
+-            cp = subprocess.run([self.python, "-c", program] + list(args), cwd=neutral, env=self.child_env(), capture_output=True, timeout=timeout)
++            cp = subprocess.run(self.pycmd + ["-c", program] + list(args), cwd=neutral, env=self.child_env(), capture_output=True, timeout=timeout)
+         except FileNotFoundError:
+             raise RuntimeError("The Python interpreter %s was not found." % self.python)
+         except subprocess.TimeoutExpired:
+@@ -706,6 +768,9 @@
+         except RuntimeError as e:
+             data = {"python": None, "executable": self.python, "error": str(e)}
+         data.update({"runner": VERSION, "workdir": self.workdir, "os": platform.platform()})
++        if self.own_python:
++            ext = self.build_python()
++            data.update({"standalone": True, "pyinstaller": ext["version"] if ext else None, "build_python": ext["path"] if ext else None})
+         with self.lock:
+             self._info, self._info_at = data, time.time()
+         return data
+@@ -716,6 +781,35 @@
+         s.update(self.info())
+         return s
+ 
++    def build_python(self, fresh=False):
++        """Standalone program only: a Python of the person's own that has PyInstaller (the program cannot build programs from inside itself).
++        -> {"cmd": [...], "path": str, "version": str} or None. Looks at py -3, python and python3 on PATH, never at this program."""
++        if not self.own_python:
++            return None
++        with self.lock:
++            if not fresh and time.time() - self._build_py_at < 60:
++                return self._build_py
++        found = None
++        me = os.path.normcase(os.path.realpath(sys.executable))
++        cands = []
++        for name in ("py", "python", "python3"):
++            exe = shutil.which(name)
++            if exe and os.path.normcase(os.path.realpath(exe)) != me:
++                cands.append([exe, "-3"] if name == "py" else [exe])
++        for cmd in cands:
++            try:
++                cp = subprocess.run(cmd + ["-c", "import sys, PyInstaller; print(PyInstaller.__version__); print(sys.executable)"], capture_output=True, timeout=30,
++                                    env=external_env(os.environ), cwd=self.workdir)
++            except (OSError, subprocess.SubprocessError):
++                continue
++            out = cp.stdout.decode("utf-8", "replace").strip().splitlines()
++            if cp.returncode == 0 and len(out) >= 2:
++                found = {"cmd": cmd, "version": out[0], "path": out[1]}
++                break
++        with self.lock:
++            self._build_py, self._build_py_at = found, time.time()
++        return found
++
+     # ---- checking ----
+     def check_files(self, files, entry="main.py"):
+         entry = safe_rel(entry)
+@@ -772,7 +866,7 @@
+         else:
+             kwargs["start_new_session"] = True
+         try:
+-            proc = subprocess.Popen([self.python, "-u", boot, entry], cwd=project, env=env, stdin=subprocess.DEVNULL,
++            proc = subprocess.Popen(self.pycmd + ["-u", boot, entry], cwd=project, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+         except OSError as e:
+             self.log("error", "The Python interpreter could not be started: %s" % e)
+@@ -925,7 +1019,7 @@
+         self.emit("state", state="stopping", pid=self.pid)
+         try:
+             if os.name == "nt":
+-                proc.terminate()
++                subprocess.run(["taskkill", "/T", "/PID", str(proc.pid)], capture_output=True)     # asks the windows to close, the whole tree
+             else:
+                 os.killpg(proc.pid, signal.SIGTERM)
+         except (ProcessLookupError, PermissionError, OSError):
+@@ -1230,6 +1324,10 @@
+     args = pyi_args(options)
+     ver = rn.info().get("pyinstaller")
+     if not ver:
++        if rn.own_python:
++            raise ValueError("Building a program needs a Python of your own with PyInstaller, and none was found. This standalone Windowsmith does not include one. "
++                             "Install Python from python.org, then run: py -m pip install pyinstaller customtkinter pillow. Windowsmith finds it by itself "
++                             "(or start Windowsmith.exe --python PATH_TO_PYTHON). You can also export the project as a ZIP in the Export dialog.")
+         raise ValueError("PyInstaller is not installed for this Python (%s). Install it with: python -m pip install pyinstaller" % rn.python)
+     root = os.path.join(rn.workdir, "build")
+     shutil.rmtree(root, ignore_errors=True)
+@@ -1246,10 +1344,11 @@
+ def _build_thread(rn, job, src, root, args, options):
+     dist, work = os.path.join(root, "dist"), os.path.join(root, "work")
+     # --specpath is the project folder: PyInstaller resolves relative --add-data / --icon paths against the spec file's folder
+-    cmd = [rn.python, "-m", "PyInstaller"] + args + ["--distpath", dist, "--workpath", work, "--specpath", src]
++    ext = rn.build_python() if rn.own_python else None
++    cmd = (ext["cmd"] if ext else rn.pycmd) + ["-m", "PyInstaller"] + args + ["--distpath", dist, "--workpath", work, "--specpath", src]
+     job.add("info", "Running: python -m PyInstaller " + " ".join(args))
+     try:
+-        popen = {"cwd": src, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "env": rn.child_env()}
++        popen = {"cwd": src, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "env": external_env(rn.child_env()) if ext else rn.child_env()}
+         if os.name != "nt":
+             popen["start_new_session"] = True
+         proc = subprocess.Popen(cmd, **popen)
+@@ -1295,7 +1394,7 @@
+             if os.name != "nt":
+                 os.killpg(proc.pid, signal.SIGTERM)
+             else:
+-                proc.terminate()
++                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)     # PyInstaller starts helper processes
+         except OSError:
+             pass
+         return {"ok": True}
+@@ -1437,7 +1536,7 @@
+ def main(argv=None):
+     ap = argparse.ArgumentParser(prog="windowsmith_local.py", description="Windowsmith local runner")
+     ap.add_argument("--python", help="the Python interpreter that runs your application (default: the one running this script)")
+-    ap.add_argument("--workdir", help="where projects are written and logs are kept (default: ~/.windowsmith/run)")
++    ap.add_argument("--workdir", help="where projects are written and logs are kept (default: ~/.windowsmith/run, or $WINDOWSMITH_HOME/run)")
+     sub = ap.add_subparsers(dest="cmd")
+     s = sub.add_parser("serve", help="serve Windowsmith and the runner (default)")
+     s.add_argument("--port", type=int, default=8765)
